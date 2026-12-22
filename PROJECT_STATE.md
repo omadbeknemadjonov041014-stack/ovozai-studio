@@ -1,6 +1,7 @@
 # OVOZAI STUDIO holati
-- Bosqich: 1 (dizayn) tayyor. Keyingisi: 2 (backend: navbat, TTS xizmati bilan aloqa)
-- Fayllar: server.js (HTML ichida), package.json, .gitignore
-- Nomzod modellar: Lumo (uz), Piper denis/dmitri (ru), alba (en)
-- Ochiq savollar: rus ayol va ingliz erkak ovozi; Render 512 MB ga sig‘ishi
-- Render: Build `npm install`, Start `npm start`
+- 1-9 bosqich kodi yozildi, serverda hali sinalmagan
+- Fayllar: server.js, tts.py, Dockerfile, package.json, .gitignore
+- Ovozlar: Lumo (4 ta uz), Piper denis, dmitri (ru), alba (en)
+- Yo‘q: hissiyotlar, rus ayol va ingliz erkak ovozi
+- Render: Docker Web Service; xotira (512 MB) tekshirilsin
+- APK: pwabuilder.com orqali
