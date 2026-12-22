@@ -8,11 +8,32 @@ app.use(express.json({ limit: '20kb' }));
 
 const VOICES = [['Charon','Diktor (erkak)'],['Achird','Samimiy erkak'],['Puck','Tetik yigit'],['Sulafat','Iliq ayol'],['Kore','Jiddiy ayol'],['Leda','Yosh ayol'],['Gacrux','Hikoyachi ayol']];
 const MOODS = {
-  'Oddiy suhbat': 'natural, relaxed conversation', 'Xursand': 'cheerful, smiling', 'G‘amgin': 'sad, soft and slow',
+  'Oddiy suhbat': 'lively, warm and expressive, like a real person talking to a friend', 'Xursand': 'cheerful, smiling', 'G‘amgin': 'sad, soft and slow',
   'Jahldor': 'angry, tense', 'Hayajonli': 'very excited, energetic', 'Qo‘rqinchli': 'frightened, trembling whisper',
   'Jiddiy': 'serious and firm', 'Kulib gapirish': 'speaking while laughing', 'Sirli hikoyachi': 'mysterious storyteller, hushed',
   'Reklama diktori': 'bright, punchy advertising announcer'
 };
+
+// Google ovoz kutubxonasidagi o‘zbekcha (uz-UZ) ovozlar; topilmasa, eski ro‘yxat qoladi
+let uzCache = null;
+async function uzVoices() {
+  if (uzCache || !KEY) return uzCache || [];
+  try {
+    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/voices?language_code=uz-UZ&page_size=20',
+      { headers: { 'x-goog-api-key': KEY }, signal: AbortSignal.timeout(10000) });
+    if (!r.ok) throw new Error('voices ' + r.status);
+    const list = ((await r.json()).voices || []).filter(v => v.id)
+      .map(v => [v.id, `O‘zbekcha: ${v.display_name || v.displayName || v.id}${v.gender ? (v.gender === 'female' ? ' (ayol)' : ' (erkak)') : ''}`]);
+    console.log('O‘zbekcha ovozlar:', list.length);
+    return (uzCache = list);
+  } catch (e) { console.error(e.message); return []; }
+}
+
+// O‘zbek lotin yozuvidagi har xil apostroflarni to‘g‘ri belgiga keltiradi (inglizcha matnga tegmaydi)
+function fixUzbek(t) {
+  if (/\b(the|and|is|are|you|it)\b/i.test(t)) return t;
+  return t.replace(/([oOgG])['’‘`´ʼ]/g, '$1ʻ').replace(/(\p{L})['’‘`´](?=\p{L})/gu, '$1ʼ');
+}
 
 const clamp = (v, a, b, d) => Number.isFinite(Number(v)) && v !== '' && v != null ? Math.min(b, Math.max(a, Number(v))) : d;
 
@@ -35,7 +56,7 @@ app.post('/api/tts', async (req, res) => {
   let text = String(b.text || '').trim();
   const fail = (c, message) => res.status(c).json({ message });
   if (!text || text.length > 1000) return fail(400, 'Matn 1 dan 1000 belgigacha bo‘lsin.');
-  if (!VOICES.some(v => v[0] === b.voice)) return fail(400, 'Bunday ovoz yo‘q.');
+  if (![...VOICES, ...await uzVoices()].some(v => v[0] === b.voice)) return fail(400, 'Bunday ovoz yo‘q.');
   if (!KEY) return fail(501, 'Render’da GEMINI_API_KEY kiritilmagan.');
   if (hits.size > 1000) hits.clear();
   const list = (hits.get(req.ip) || []).filter(t => Date.now() - t < 60000);
@@ -44,6 +65,7 @@ app.post('/api/tts', async (req, res) => {
   if (active >= 3) return fail(503, 'Server band. Birozdan keyin urinib ko‘ring.');
   active++;
   try {
+    text = fixUzbek(text);
     const pause = clamp(b.pause, 0, 2, 0);
     if (pause >= 0.5) text = text.replace(/([.!?…])\s+/g, pause >= 1.2 ? '$1 <long pause> ' : '$1 <short pause> ');
     const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
@@ -51,7 +73,7 @@ app.post('/api/tts', async (req, res) => {
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': KEY },
       body: JSON.stringify({
         contents: [{ parts: [{ text, speechMetadata: { style: MOODS[b.mood] || MOODS['Oddiy suhbat'] } }] }],
-        generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: b.voice } } } }
+        generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { voice: b.voice } } }
       }),
       signal: AbortSignal.timeout(120000)
     });
@@ -153,7 +175,7 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js');
 </script></body></html>`;
 
 app.get('/', (req, res) => res.type('html').send(HTML));
-app.get('/api/options', (req, res) => res.json({ voices: VOICES, moods: Object.keys(MOODS) }));
+app.get('/api/options', async (req, res) => res.json({ voices: [...await uzVoices(), ...VOICES], moods: Object.keys(MOODS) }));
 app.get('/manifest.json', (req, res) => res.json({
   name: 'OVOZAI STUDIO', short_name: 'OVOZAI', start_url: '/', display: 'standalone', background_color: '#0b0920', theme_color: '#0b0920',
   icons: [192, 512].map(n => ({ src: `/icon-${n}.png`, sizes: `${n}x${n}`, type: 'image/png' }))

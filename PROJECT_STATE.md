@@ -3,3 +3,5 @@
 - Fayllar: server.js, Dockerfile, package.json, .gitignore (tts.py kerak emas)
 - Render: Docker, muhit o‘zgaruvchisi GEMINI_API_KEY
 - Holat: serverda hali sinalmagan
+
+- Aksent/talaffuz: uz-UZ kutubxona ovozlari qo‘shildi, apostroflar to‘g‘rilanadi (hali jonli sinalmagan)
