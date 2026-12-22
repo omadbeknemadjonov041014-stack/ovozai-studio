@@ -178,8 +178,8 @@ app.get('/', (req, res) => res.type('html').send(HTML));
 app.get('/api/options', async (req, res) => res.json({ voices: [...await uzVoices(), ...VOICES], moods: Object.keys(MOODS) }));
 app.get('/manifest.json', (req, res) => res.json({
   name: 'OVOZAI STUDIO', short_name: 'OVOZAI', start_url: '/', display: 'standalone', background_color: '#0b0920', theme_color: '#0b0920',
-  icons: [192, 512].map(n => ({ src: `/icon-${n}.png`, sizes: `${n}x${n}`, type: 'image/png' }))
+  icons: [{ src: '/icon.svg', sizes: 'any', type: 'image/svg+xml' }]
 }));
-app.get(['/icon-192.png', '/icon-512.png'], (req, res) => res.sendFile(__dirname + req.path));
+app.get('/icon.svg', (req, res) => res.type('image/svg+xml').send('<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><rect width="512" height="512" fill="#a855f7"/></svg>'));
 app.get('/sw.js', (req, res) => res.type('js').send("self.addEventListener('fetch',()=>{});"));
 app.listen(process.env.PORT || 3000, () => console.log('OVOZAI STUDIO ishga tushdi'));
