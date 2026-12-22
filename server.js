@@ -1,233 +1,163 @@
 const express = require('express');
+const { spawn } = require('child_process');
 const app = express();
-const PORT = process.env.PORT || 3000;
-const LIMIT = 1000;
-const TTS_URL = (process.env.TTS_URL || '').replace(/\/$/, '');
-const MAX_QUEUE = 5;
-let queue = Promise.resolve();
-let waiting = 0;
-const hits = new Map();
+const KEY = process.env.GEMINI_API_KEY;
+const MODEL = process.env.GEMINI_MODEL || 'gemini-3.8-flash-tts';
 app.set('trust proxy', 1);
-
-// Bir vaqtda faqat bitta ovoz yaratiladi
-function enqueue(job) {
-  waiting++;
-  const run = queue.then(job).finally(() => { waiting--; });
-  queue = run.catch(() => {});
-  return run;
-}
-
-// Bitta IP uchun daqiqasiga 10 ta so‘rov
-function limited(ip) {
-  const now = Date.now();
-  if (hits.size > 1000) hits.clear();
-  const list = (hits.get(ip) || []).filter(t => now - t < 60000);
-  list.push(now);
-  hits.set(ip, list);
-  return list.length > 10;
-}
-
-const clamp = (v, min, max, def) => {
-  const n = Number(v);
-  return v !== undefined && Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : def;
-};
 app.use(express.json({ limit: '20kb' }));
-app.disable('x-powered-by');
 
-const VOICES = [
-  { id: 'uz-jasur', lang: 'uz', name: 'Jasur (erkak)' },
-  { id: 'uz-bekzod', lang: 'uz', name: 'Bekzod (erkak)' },
-  { id: 'uz-nilufar', lang: 'uz', name: 'Nilufar (ayol)' },
-  { id: 'uz-madina', lang: 'uz', name: 'Madina (ayol)' },
-  { id: 'ru-denis', lang: 'ru', name: 'Denis (erkak)' },
-  { id: 'ru-dmitri', lang: 'ru', name: 'Dmitri (erkak)' },
-  { id: 'en-alba', lang: 'en', name: 'Alba (ayol, britancha)' }
-];
-
-const HTML = String.raw`<!doctype html>
-<html lang="uz"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OVOZAI STUDIO</title>
-<link rel="manifest" href="/manifest.json"><meta name="theme-color" content="#0d0e13">
-<style>
-:root{color-scheme:dark;--bg:#0d0e13;--card:#181a22;--line:#2b2e3b;--text:#eceefa;--mute:#989db3;--v:#8b5cf6;--b:#3b82f6}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,sans-serif}
-header,main{max-width:760px;margin:auto;padding:14px}
-.logo{font-weight:800;font-size:20px;display:flex;gap:10px;align-items:center}
-.wave{display:flex;gap:3px;align-items:center;height:22px}
-.wave i{width:3px;border-radius:2px;background:linear-gradient(var(--v),var(--b));height:8px}
-.wave i:nth-child(2){height:20px}.wave i:nth-child(3){height:14px}
-nav{display:flex;gap:6px;overflow-x:auto;margin-top:12px}
-nav a{color:var(--mute);text-decoration:none;white-space:nowrap;padding:6px 12px;border-radius:20px}
-nav a.on{background:var(--card);color:var(--text)}
-section{display:none}section.on{display:block}
-h1{font-size:28px;line-height:1.2}
-.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;margin:10px 0}
-textarea{width:100%;min-height:220px;background:transparent;border:0;color:var(--text);font:inherit;font-size:18px;resize:vertical}
-select,input[type=range]{width:100%;accent-color:var(--v)}
-select{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:10px}
-label{display:block;margin:10px 0;color:var(--mute)}
-button,.btn{background:var(--line);color:var(--text);border:0;border-radius:12px;padding:10px 16px;font:inherit;text-decoration:none;display:inline-block}
-.go{width:100%;background:linear-gradient(90deg,var(--v),var(--b));font-weight:700;padding:14px}
-button:disabled{opacity:.5}
-:focus-visible{outline:2px solid var(--b)}
-small,.m{color:var(--mute)}
-#msg{min-height:24px}
-</style></head><body>
-<header>
-<div class="logo"><span class="wave"><i></i><i></i><i></i></span>OVOZAI STUDIO</div>
-<nav><a href="#bosh">Bosh sahifa</a><a href="#studiya">Studiya</a><a href="#ovozlar">Ovozlar</a><a href="#tarix">Tarix</a><a href="#sozlamalar">Sozlamalar</a><a href="#haqida">Loyiha haqida</a></nav>
-</header>
-<main>
-<section id="bosh">
-<h1>Matningizni ovozga aylantirish studiyasi</h1>
-<p class="m">O‘zbek, rus va ingliz tillari uchun. O‘zbekcha matnni lotin yozuvida kiriting.</p>
-<a class="btn go" href="#studiya">Matn yozish</a>
-</section>
-<section id="studiya">
-<div class="card"><textarea id="text" maxlength="1000" placeholder="Matnni shu yerga yozing" aria-label="Matn"></textarea>
-<small id="count"></small><br>
-<button id="paste">Joylashtirish</button> <button id="clear">Tozalash</button></div>
-<div class="card">
-<label>Til<select id="lang"><option value="uz">O‘zbek</option><option value="ru">Rus</option><option value="en">Ingliz</option></select></label>
-<label>Ovoz<select id="voice"></select></label>
-<label>Hissiyot<select disabled><option>Oddiy suhbat (boshqalari hali qo‘llanmaydi)</option></select></label>
-</div>
-<button class="go" id="make">Ovozga aylantirish</button>
-<p id="msg" role="status"></p>
-<audio id="player" controls hidden style="width:100%"></audio>
-<a class="btn" id="save" download="ovozai.mp3" hidden>MP3 yuklab olish</a>
-</section>
-<section id="ovozlar"><h1>Ovozlar</h1><p class="m">Namunani tinglash uchun tugmani bosing.</p><div id="list"></div></section>
-<section id="tarix"><h1>Tarix</h1><p class="m">Oxirgi 20 ta matn shu telefonda saqlanadi.</p><div id="history"></div></section>
-<section id="sozlamalar"><h1>Sozlamalar</h1>
-<div class="card">
-<label>Nutq tezligi: <b></b><input type="range" id="speed" min="0.5" max="1.5" step="0.1" value="1"></label>
-<label>Ovoz balandligi (%): <b></b><input type="range" id="volume" min="0" max="100" value="100"></label>
-<label>Pauza (soniya): <b></b><input type="range" id="pause" min="0" max="2" step="0.1" value="0.3"></label>
-<small>Qiymatlar saqlanadi va yangi audioga qo‘llanadi.</small>
-</div></section>
-<section id="haqida"><h1>Loyiha haqida</h1><p>OVOZAI STUDIO ochiq TTS modellariga asoslanadi. Ro‘yxatdan o‘tish shart emas.</p></section>
-</main>
-<script>
-var $=function(id){return document.getElementById(id)};
-var voices=[];
-function route(){
-  var id=location.hash.slice(1)||'bosh';
-  if(!$(id))id='bosh';
-  document.querySelectorAll('section').forEach(function(s){s.classList.toggle('on',s.id===id)});
-  document.querySelectorAll('nav a').forEach(function(a){a.classList.toggle('on',a.hash==='#'+id)});
-}
-addEventListener('hashchange',route);route();
-function count(){
-  var t=$('text').value,w=t.trim()?t.trim().split(/\s+/).length:0;
-  $('count').textContent=t.length+' / 1000 belgi, '+w+' so‘z';
-}
-$('text').oninput=count;count();
-$('clear').onclick=function(){$('text').value='';count()};
-$('paste').onclick=async function(){
-  try{$('text').value=(await navigator.clipboard.readText()).slice(0,1000);count()}
-  catch(e){$('msg').textContent='Joylashtirishga ruxsat yo‘q. Matn maydonini bosib turib joylashtiring.'}
+const VOICES = [['Charon','Diktor (erkak)'],['Achird','Samimiy erkak'],['Puck','Tetik yigit'],['Sulafat','Iliq ayol'],['Kore','Jiddiy ayol'],['Leda','Yosh ayol'],['Gacrux','Hikoyachi ayol']];
+const MOODS = {
+  'Oddiy suhbat': 'natural, relaxed conversation', 'Xursand': 'cheerful, smiling', 'G‘amgin': 'sad, soft and slow',
+  'Jahldor': 'angry, tense', 'Hayajonli': 'very excited, energetic', 'Qo‘rqinchli': 'frightened, trembling whisper',
+  'Jiddiy': 'serious and firm', 'Kulib gapirish': 'speaking while laughing', 'Sirli hikoyachi': 'mysterious storyteller, hushed',
+  'Reklama diktori': 'bright, punchy advertising announcer'
 };
-function fill(){
-  $('voice').replaceChildren.apply($('voice'),voices.filter(function(v){return v.lang===$('lang').value}).map(function(v){return new Option(v.name,v.id)}));
-}
-$('lang').onchange=fill;
-fetch('/api/voices').then(function(r){return r.json()}).then(function(d){
-  voices=d;fill();
-  d.forEach(function(v){
-    var c=document.createElement('div');c.className='card';
-    c.textContent=v.name+' ';
-    var t=document.createElement('button');t.textContent='Namuna';
-    t.onclick=function(){
-      $('lang').value=v.lang;fill();$('voice').value=v.id;
-      $('text').value={uz:"Assalomu alaykum! Bugun havo juda yaxshi.",ru:'Здравствуйте! Сегодня отличная погода.',en:'Hello! The weather is lovely today.'}[v.lang];
-      count();location.hash='studiya';$('make').click();
-    };
-    c.appendChild(t);
-    $('list').appendChild(c);
+
+const clamp = (v, a, b, d) => Number.isFinite(Number(v)) && v !== '' && v != null ? Math.min(b, Math.max(a, Number(v))) : d;
+
+function toMp3(wav, speed, volume) {
+  return new Promise((ok, bad) => {
+    const p = spawn('ffmpeg', ['-loglevel', 'error', '-i', 'pipe:0', '-af', `atempo=${speed},volume=${volume / 100}`, '-b:a', '128k', '-f', 'mp3', 'pipe:1']);
+    const out = [];
+    p.on('error', bad);
+    p.stdin.on('error', () => {});
+    p.stdout.on('data', c => out.push(c));
+    p.on('close', code => code ? bad(new Error('ffmpeg ' + code)) : ok(Buffer.concat(out)));
+    p.stdin.end(wav);
   });
-}).catch(function(){$('msg').textContent='Ovozlar yuklanmadi. Sahifani yangilang.'});
-['speed','volume','pause'].forEach(function(id){
-  var el=$(id),out=el.parentNode.querySelector('b');
-  try{var s=localStorage.getItem(id);if(s!==null)el.value=s}catch(e){}
-  out.textContent=el.value;
-  el.oninput=function(){out.textContent=el.value;try{localStorage.setItem(id,el.value)}catch(e){}};
-});
-function load(){try{return JSON.parse(localStorage.getItem('history'))||[]}catch(e){return []}}
-function show(list){
-  $('history').replaceChildren.apply($('history'),list.map(function(t){
-    var c=document.createElement('button');c.className='card';c.style.width='100%';c.textContent=t.slice(0,80);
-    c.onclick=function(){$('text').value=t;count();location.hash='studiya'};return c;
-  }));
 }
-function remember(t){
-  var list=[t].concat(load().filter(function(x){return x!==t})).slice(0,20);
-  try{localStorage.setItem('history',JSON.stringify(list))}catch(e){}
-  show(list);
-}
-show(load());
-if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js');
-$('make').onclick=async function(){
-  $('make').disabled=true;$('msg').textContent='Yuborilmoqda...';
-  try{
-    var r=await fetch('/api/tts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:$('text').value,voice:$('voice').value,speed:$('speed').value,volume:$('volume').value,pause:$('pause').value})});
-    if(r.ok){
-      if($('player').src)URL.revokeObjectURL($('player').src);
-      var url=URL.createObjectURL(await r.blob());
-      $('player').src=url;$('save').href=url;
-      $('player').hidden=$('save').hidden=false;
-      $('msg').textContent='Tayyor.';remember($('text').value);$('player').play().catch(function(){});
-    }else $('msg').textContent=(await r.json()).message;
-  }catch(e){$('msg').textContent='Server bilan aloqa yo‘q. Qayta urinib ko‘ring.'}
-  $('make').disabled=false;
-};
-</script></body></html>`;
 
-app.get('/', (req, res) => res.type('html').send(HTML));
-app.get('/manifest.json', (req, res) => res.json({
-  name: 'OVOZAI STUDIO', short_name: 'OVOZAI', start_url: '/', display: 'standalone',
-  background_color: '#0d0e13', theme_color: '#0d0e13',
-  icons: [192, 512].map(n => ({ src: '/icon-' + n + '.png', sizes: n + 'x' + n, type: 'image/png' }))
-}));
-app.get(['/icon-192.png', '/icon-512.png'], (req, res) => res.sendFile(__dirname + req.path));
-app.get('/sw.js', (req, res) => res.type('js').send("self.addEventListener('fetch', () => {});"));
-app.get('/api/health', (req, res) => res.json({ ok: true }));
-app.get('/api/voices', (req, res) => res.json(VOICES));
+const hits = new Map();
+let active = 0;
 app.post('/api/tts', async (req, res) => {
-  const body = req.body || {};
-  const text = String(body.text || '').trim();
-  const fail = (code, message) => res.status(code).json({ message });
-  if (!text) return fail(400, 'Avval matn yozing.');
-  if (text.length > LIMIT) return fail(400, 'Matn 1000 belgidan oshmasin.');
-  if (!VOICES.some(v => v.id === body.voice)) return fail(400, 'Bunday ovoz yo‘q.');
-  if (limited(req.ip)) return fail(429, 'So‘rovlar ko‘p. Bir daqiqadan keyin urinib ko‘ring.');
-  if (!TTS_URL) return fail(501, 'Ovoz xizmati hali ulanmagan (3-bosqich).');
-  if (waiting >= MAX_QUEUE) return fail(503, 'Navbat to‘la. Birozdan keyin urinib ko‘ring.');
+  const b = req.body || {};
+  let text = String(b.text || '').trim();
+  const fail = (c, message) => res.status(c).json({ message });
+  if (!text || text.length > 1000) return fail(400, 'Matn 1 dan 1000 belgigacha bo‘lsin.');
+  if (!VOICES.some(v => v[0] === b.voice)) return fail(400, 'Bunday ovoz yo‘q.');
+  if (!KEY) return fail(501, 'Render’da GEMINI_API_KEY kiritilmagan.');
+  if (hits.size > 1000) hits.clear();
+  const list = (hits.get(req.ip) || []).filter(t => Date.now() - t < 60000);
+  if (list.length >= 6) return fail(429, 'Bir daqiqadan keyin urinib ko‘ring.');
+  hits.set(req.ip, [...list, Date.now()]);
+  if (active >= 3) return fail(503, 'Server band. Birozdan keyin urinib ko‘ring.');
+  active++;
   try {
-    const audio = await enqueue(async () => {
-      if (res.destroyed) return null;
-      const r = await fetch(TTS_URL + '/synthesize', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          text,
-          voice: body.voice,
-          speed: clamp(body.speed, 0.5, 1.5, 1),
-          volume: clamp(body.volume, 0, 100, 100),
-          pause: clamp(body.pause, 0, 2, 0.3)
-        }),
-        signal: AbortSignal.timeout(180000)
-      });
-      if (!r.ok || !String(r.headers.get('content-type')).startsWith('audio/mpeg')) throw new Error('TTS ' + r.status);
-      return Buffer.from(await r.arrayBuffer());
+    const pause = clamp(b.pause, 0, 2, 0);
+    if (pause >= 0.5) text = text.replace(/([.!?…])\s+/g, pause >= 1.2 ? '$1 <long pause> ' : '$1 <short pause> ');
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': KEY },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text, speechMetadata: { style: MOODS[b.mood] || MOODS['Oddiy suhbat'] } }] }],
+        generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: b.voice } } } }
+      }),
+      signal: AbortSignal.timeout(120000)
     });
-    if (audio) res.type('audio/mpeg').send(audio);
+    const data = await r.json();
+    if (!r.ok) {
+      console.error(r.status, JSON.stringify(data));
+      return fail(502, r.status === 429 ? 'Bepul limit tugadi. Keyinroq urinib ko‘ring.' : 'Google xizmati xatosi: ' + r.status);
+    }
+    const part = data.candidates?.[0]?.content?.parts?.find(p => p.inlineData);
+    if (!part) throw new Error('Audio kelmadi: ' + JSON.stringify(data).slice(0, 500));
+    res.type('audio/mpeg').send(await toMp3(Buffer.from(part.inlineData.data, 'base64'), clamp(b.speed, 0.5, 1.5, 1), clamp(b.volume, 0, 100, 100)));
   } catch (e) {
     console.error(e.message);
     fail(502, 'Ovoz yaratilmadi. Qayta urinib ko‘ring.');
-  }
+  } finally { active--; }
 });
 
-app.listen(PORT, () => console.log('OVOZAI STUDIO: ' + PORT));
+const HTML = String.raw`<!doctype html><html lang="uz"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>OVOZAI STUDIO</title>
+<link rel="manifest" href="/manifest.json"><meta name="theme-color" content="#0b0920">
+<style>
+:root{color-scheme:dark;--v:#a855f7;--b:#38bdf8;--p:#f472b6;--line:#ffffff1f}
+*{box-sizing:border-box}
+body{margin:0;background:#0b0920;color:#f1efff;font:16px/1.5 system-ui,sans-serif;overflow-x:hidden}
+body:before{content:"";position:fixed;inset:-40%;z-index:-1;background:radial-gradient(circle at 30% 30%,#7c3aed66,transparent 35%),radial-gradient(circle at 70% 60%,#0ea5e955,transparent 35%),radial-gradient(circle at 45% 80%,#db277744,transparent 30%);animation:drift 18s ease-in-out infinite alternate}
+@keyframes drift{to{transform:translate(8%,-6%) rotate(25deg)}}
+main{max-width:680px;margin:auto;padding:16px}
+h1{font-size:30px;margin:8px 0;background:linear-gradient(90deg,var(--b),var(--v),var(--p));-webkit-background-clip:text;color:transparent}
+.wave{display:flex;gap:4px;align-items:center;justify-content:center;height:70px}
+.wave i{width:5px;height:12px;border-radius:5px;background:linear-gradient(var(--b),var(--p));animation:bar 1.8s ease-in-out infinite}
+.busy .wave i,.play .wave i{animation-duration:.55s;height:20px}
+@keyframes bar{50%{transform:scaleY(3.2)}}
+.card{background:#ffffff0d;border:1px solid var(--line);border-radius:20px;padding:14px;margin:12px 0;backdrop-filter:blur(12px)}
+textarea{width:100%;min-height:170px;background:none;border:0;color:inherit;font-size:18px;font-family:inherit}
+button,.btn,select{font:inherit;color:inherit;background:#ffffff14;border:1px solid var(--line);border-radius:14px;padding:10px 14px;text-decoration:none;transition:transform .15s,background .3s}
+button:active{transform:scale(.93)}
+select{width:100%;background:#1b1638}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chips .on{background:linear-gradient(90deg,var(--v),var(--p));transform:scale(1.06)}
+.go{width:100%;font-weight:700;padding:16px;border:0;background:linear-gradient(90deg,var(--v),var(--b),var(--v));background-size:200%;animation:shine 3s linear infinite}
+@keyframes shine{to{background-position:200%}}
+input[type=range]{width:100%;accent-color:var(--v)}
+audio{width:100%}
+@media(prefers-reduced-motion:reduce){*,body:before{animation:none!important;transition:none!important}}
+</style></head><body><main id="app">
+<h1>OVOZAI STUDIO</h1>
+<div class="wave" id="wave" aria-hidden="true"></div>
+<div class="card"><textarea id="text" maxlength="1000" placeholder="Matn yozing: o‘zbek, rus yoki ingliz tilida" aria-label="Matn"></textarea>
+<div><small id="count"></small></div><button id="paste">Joylashtirish</button> <button id="clear">Tozalash</button></div>
+<div class="card">Hissiyot<div class="chips" id="moods"></div></div>
+<div class="card">Ovoz<select id="voice"></select>
+<label>Tezlik<input type="range" id="speed" min="0.5" max="1.5" step="0.1" value="1"></label>
+<label>Balandlik<input type="range" id="volume" min="0" max="100" value="100"></label>
+<label>Gaplar orasidagi pauza<input type="range" id="pause" min="0" max="2" step="0.5" value="0"></label></div>
+<button class="go" id="make">Ovozga aylantirish</button>
+<p id="msg" role="status"></p>
+<audio id="player" controls hidden></audio>
+<a class="btn" id="save" download="ovozai.mp3" hidden>MP3 yuklab olish</a>
+<div class="card">Tarix<div id="history"></div></div>
+<small>Matn ovozga aylantirish uchun Google Gemini’ga yuboriladi. Bepul tarifda Google undan o‘z mahsulotlarini yaxshilashda foydalanishi mumkin. Maxfiy matn yozmang.</small>
+</main>
+<script>
+var $=function(i){return document.getElementById(i)},mood='Oddiy suhbat';
+for(var i=0;i<28;i++){var bar=document.createElement('i');bar.style.animationDelay=(-i*0.13)+'s';$('wave').appendChild(bar)}
+function count(){var t=$('text').value.trim();$('count').textContent=$('text').value.length+' / 1000 belgi, '+(t?t.split(/\s+/).length:0)+' so‘z'}
+$('text').oninput=count;count();
+$('clear').onclick=function(){$('text').value='';count()};
+$('paste').onclick=function(){navigator.clipboard.readText().then(function(t){$('text').value=t.slice(0,1000);count()}).catch(function(){$('msg').textContent='Matn maydonini bosib turib joylashtiring.'})};
+fetch('/api/options').then(function(r){return r.json()}).then(function(d){
+  d.voices.forEach(function(v){$('voice').add(new Option(v[1],v[0]))});
+  d.moods.forEach(function(m){
+    var c=document.createElement('button');c.textContent=m;if(m===mood)c.className='on';
+    c.onclick=function(){mood=m;[].forEach.call($('moods').children,function(x){x.className=x===c?'on':''})};
+    $('moods').appendChild(c);
+  });
+});
+var list=[];try{list=JSON.parse(localStorage.getItem('history'))||[]}catch(e){}
+function show(){$('history').replaceChildren.apply($('history'),list.map(function(t){var c=document.createElement('button');c.textContent=t.slice(0,40);c.onclick=function(){$('text').value=t;count();scrollTo(0,0)};return c}))}
+show();
+$('player').onplay=function(){$('app').classList.add('play')};
+$('player').onpause=function(){$('app').classList.remove('play')};
+$('make').onclick=async function(){
+  var t=$('text').value;
+  $('make').disabled=true;$('app').classList.add('busy');$('msg').textContent='Ovoz yaratilmoqda...';
+  try{
+    var r=await fetch('/api/tts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:t,voice:$('voice').value,mood:mood,speed:$('speed').value,volume:$('volume').value,pause:$('pause').value})});
+    if(r.ok){
+      if($('player').src)URL.revokeObjectURL($('player').src);
+      $('player').src=$('save').href=URL.createObjectURL(await r.blob());
+      $('player').hidden=$('save').hidden=false;$('msg').textContent='Tayyor.';
+      list=[t].concat(list.filter(function(x){return x!==t})).slice(0,10);
+      try{localStorage.setItem('history',JSON.stringify(list))}catch(e){}
+      show();$('player').play().catch(function(){});
+    }else $('msg').textContent=(await r.json()).message;
+  }catch(e){$('msg').textContent='Server bilan aloqa yo‘q.'}
+  $('make').disabled=false;$('app').classList.remove('busy');
+};
+if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js');
+</script></body></html>`;
+
+app.get('/', (req, res) => res.type('html').send(HTML));
+app.get('/api/options', (req, res) => res.json({ voices: VOICES, moods: Object.keys(MOODS) }));
+app.get('/manifest.json', (req, res) => res.json({
+  name: 'OVOZAI STUDIO', short_name: 'OVOZAI', start_url: '/', display: 'standalone', background_color: '#0b0920', theme_color: '#0b0920',
+  icons: [192, 512].map(n => ({ src: `/icon-${n}.png`, sizes: `${n}x${n}`, type: 'image/png' }))
+}));
+app.get(['/icon-192.png', '/icon-512.png'], (req, res) => res.sendFile(__dirname + req.path));
+app.get('/sw.js', (req, res) => res.type('js').send("self.addEventListener('fetch',()=>{});"));
+app.listen(process.env.PORT || 3000, () => console.log('OVOZAI STUDIO ishga tushdi'));

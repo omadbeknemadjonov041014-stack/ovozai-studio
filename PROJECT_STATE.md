@@ -1,7 +1,5 @@
 # OVOZAI STUDIO holati
-- 1-9 bosqich kodi yozildi, serverda hali sinalmagan
-- Fayllar: server.js, tts.py, Dockerfile, package.json, .gitignore
-- Ovozlar: Lumo (4 ta uz), Piper denis, dmitri (ru), alba (en)
-- Yo‘q: hissiyotlar, rus ayol va ingliz erkak ovozi
-- Render: Docker Web Service; xotira (512 MB) tekshirilsin
-- APK: pwabuilder.com orqali
+- TTS: Google Gemini (gemini-3.8-flash-tts), 7 ovoz, 10 hissiyot. Lumo/Piper olib tashlandi (sifat past)
+- Fayllar: server.js, Dockerfile, package.json, .gitignore (tts.py kerak emas)
+- Render: Docker, muhit o‘zgaruvchisi GEMINI_API_KEY
+- Holat: serverda hali sinalmagan
