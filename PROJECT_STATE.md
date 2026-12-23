@@ -5,3 +5,4 @@
 - Holat: serverda hali sinalmagan
 
 - Aksent/talaffuz: uz-UZ kutubxona ovozlari qo‘shildi, apostroflar to‘g‘rilanadi (hali jonli sinalmagan)
+- Azure ovozlari (Madina, Sardor) qo‘shildi; env: AZURE_SPEECH_KEY, AZURE_SPEECH_REGION. Hissiyot Azure ovozlariga ta'sir qilmaydi. Jonli sinalmagan.

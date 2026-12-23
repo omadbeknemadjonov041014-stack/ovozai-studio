@@ -6,6 +6,24 @@ const MODEL = process.env.GEMINI_MODEL || 'gemini-3.8-flash-tts';
 app.set('trust proxy', 1);
 app.use(express.json({ limit: '20kb' }));
 
+const AZ_KEY = process.env.AZURE_SPEECH_KEY;
+const AZ_REGION = process.env.AZURE_SPEECH_REGION;
+const AZ_VOICES = AZ_KEY && AZ_REGION ? [['uz-UZ-MadinaNeural','Madina (o‘zbek ayol)'],['uz-UZ-SardorNeural','Sardor (o‘zbek erkak)']] : [];
+
+async function azureWav(text, voice, pause) {
+  let x = text.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  if (pause >= 0.5) x = x.replace(/([.!?…])\s+/g, `$1 <break time="${Math.round(pause * 1000)}ms"/> `);
+  const r = await fetch(`https://${AZ_REGION}.tts.speech.microsoft.com/cognitiveservices/v1`, {
+    method: 'POST',
+    headers: { 'Ocp-Apim-Subscription-Key': AZ_KEY, 'Content-Type': 'application/ssml+xml',
+      'X-Microsoft-OutputFormat': 'riff-24khz-16bit-mono-pcm', 'User-Agent': 'ovozai' },
+    body: `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="uz-UZ"><voice name="${voice}">${x}</voice></speak>`,
+    signal: AbortSignal.timeout(60000)
+  });
+  if (!r.ok) throw Object.assign(new Error('azure ' + r.status), { status: r.status });
+  return Buffer.from(await r.arrayBuffer());
+}
+
 const VOICES = [['Charon','Diktor (erkak)'],['Achird','Samimiy erkak'],['Puck','Tetik yigit'],['Sulafat','Iliq ayol'],['Kore','Jiddiy ayol'],['Leda','Yosh ayol'],['Gacrux','Hikoyachi ayol']];
 const MOODS = {
   'Oddiy suhbat': 'lively, warm and expressive, like a real person talking to a friend', 'Xursand': 'cheerful, smiling', 'G‘amgin': 'sad, soft and slow',
@@ -56,8 +74,9 @@ app.post('/api/tts', async (req, res) => {
   let text = String(b.text || '').trim();
   const fail = (c, message) => res.status(c).json({ message });
   if (!text || text.length > 1000) return fail(400, 'Matn 1 dan 1000 belgigacha bo‘lsin.');
-  if (![...VOICES, ...await uzVoices()].some(v => v[0] === b.voice)) return fail(400, 'Bunday ovoz yo‘q.');
-  if (!KEY) return fail(501, 'Render’da GEMINI_API_KEY kiritilmagan.');
+  if (![...AZ_VOICES, ...VOICES, ...await uzVoices()].some(v => v[0] === b.voice)) return fail(400, 'Bunday ovoz yo‘q.');
+  const azure = AZ_VOICES.some(v => v[0] === b.voice);
+  if (!azure && !KEY) return fail(501, 'Render’da GEMINI_API_KEY kiritilmagan.');
   if (hits.size > 1000) hits.clear();
   const list = (hits.get(req.ip) || []).filter(t => Date.now() - t < 60000);
   if (list.length >= 6) return fail(429, 'Bir daqiqadan keyin urinib ko‘ring.');
@@ -67,6 +86,8 @@ app.post('/api/tts', async (req, res) => {
   try {
     text = fixUzbek(text);
     const pause = clamp(b.pause, 0, 2, 0);
+    const send = async wav => res.type('audio/mpeg').send(await toMp3(wav, clamp(b.speed, 0.5, 1.5, 1), clamp(b.volume, 0, 100, 100)));
+    if (azure) return await send(await azureWav(text, b.voice, pause));
     if (pause >= 0.5) text = text.replace(/([.!?…])\s+/g, pause >= 1.2 ? '$1 <long pause> ' : '$1 <short pause> ');
     const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
       method: 'POST',
@@ -84,9 +105,11 @@ app.post('/api/tts', async (req, res) => {
     }
     const part = data.candidates?.[0]?.content?.parts?.find(p => p.inlineData);
     if (!part) throw new Error('Audio kelmadi: ' + JSON.stringify(data).slice(0, 500));
-    res.type('audio/mpeg').send(await toMp3(Buffer.from(part.inlineData.data, 'base64'), clamp(b.speed, 0.5, 1.5, 1), clamp(b.volume, 0, 100, 100)));
+    await send(Buffer.from(part.inlineData.data, 'base64'));
   } catch (e) {
     console.error(e.message);
+    if (e.status === 429) return fail(502, 'Azure limiti tugadi. Keyinroq urinib ko‘ring.');
+    if (e.status === 401) return fail(502, 'Azure kaliti yoki region noto‘g‘ri.');
     fail(502, 'Ovoz yaratilmadi. Qayta urinib ko‘ring.');
   } finally { active--; }
 });
@@ -133,7 +156,7 @@ audio{width:100%}
 <audio id="player" controls hidden></audio>
 <a class="btn" id="save" download="ovozai.mp3" hidden>MP3 yuklab olish</a>
 <div class="card">Tarix<div id="history"></div></div>
-<small>Matn ovozga aylantirish uchun Google Gemini’ga yuboriladi. Bepul tarifda Google undan o‘z mahsulotlarini yaxshilashda foydalanishi mumkin. Maxfiy matn yozmang.</small>
+<small>Matn ovozga aylantirish uchun Google Gemini yoki Microsoft Azure’ga yuboriladi. Bepul tarifda Google undan o‘z mahsulotlarini yaxshilashda foydalanishi mumkin. Maxfiy matn yozmang.</small>
 </main>
 <script>
 var $=function(i){return document.getElementById(i)},mood='Oddiy suhbat';
@@ -175,7 +198,7 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js');
 </script></body></html>`;
 
 app.get('/', (req, res) => res.type('html').send(HTML));
-app.get('/api/options', async (req, res) => res.json({ voices: [...await uzVoices(), ...VOICES], moods: Object.keys(MOODS) }));
+app.get('/api/options', async (req, res) => res.json({ voices: [...AZ_VOICES, ...await uzVoices(), ...VOICES], moods: Object.keys(MOODS) }));
 app.get('/manifest.json', (req, res) => res.json({
   name: 'OVOZAI STUDIO', short_name: 'OVOZAI', start_url: '/', display: 'standalone', background_color: '#0b0920', theme_color: '#0b0920',
   icons: [{ src: '/icon.svg', sizes: 'any', type: 'image/svg+xml' }]
